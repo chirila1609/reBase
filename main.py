@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import logging
@@ -6,7 +7,7 @@ import pickle
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional, Any
+from typing import Dict, List, Tuple, Optional, Any, Callable
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext
 import threading
@@ -166,7 +167,12 @@ class ConfigManager:
 
     def get_monitoring_config(self) -> Dict:
 
-        return self.config['monitoring']
+        monitoring = self.config['monitoring']
+        return {
+            'enabled': monitoring['enabled'],
+            'interval': monitoring['interval'],
+            'watched_tables': copy.deepcopy(monitoring['watched_tables']),
+        }
 
 
 class DatabaseManager:
@@ -174,6 +180,7 @@ class DatabaseManager:
     def __init__(self):
 
         self.connections: Dict[str, Any] = {}
+        self._lock = threading.RLock()
         logger.info("DatabaseManager initialized")
 
     def add_postgres_connection(self, name: str, host: str, port: int,
@@ -187,10 +194,11 @@ class DatabaseManager:
                 user=user,
                 password=password
             )
-            self.connections[name] = {
-                'type': 'postgres',
-                'connection': conn
-            }
+            with self._lock:
+                self.connections[name] = {
+                    'type': 'postgres',
+                    'connection': conn
+                }
             logger.info(f"Connected to PostgreSQL database: {name}")
         except Exception as e:
             logger.error(f"Failed to connect to PostgreSQL {name}: {e}")
@@ -207,10 +215,11 @@ class DatabaseManager:
                 user=user,
                 password=password
             )
-            self.connections[name] = {
-                'type': 'mysql',
-                'connection': conn
-            }
+            with self._lock:
+                self.connections[name] = {
+                    'type': 'mysql',
+                    'connection': conn
+                }
             logger.info(f"Connected to MySQL database: {name}")
         except Exception as e:
             logger.error(f"Failed to connect to MySQL {name}: {e}")
@@ -219,11 +228,12 @@ class DatabaseManager:
     def add_sqlite_connection(self, name: str, db_path: str):
 
         try:
-            conn = sqlite3.connect(db_path)
-            self.connections[name] = {
-                'type': 'sqlite',
-                'connection': conn
-            }
+            conn = sqlite3.connect(db_path, check_same_thread=False)
+            with self._lock:
+                self.connections[name] = {
+                    'type': 'sqlite',
+                    'connection': conn
+                }
             logger.info(f"Connected to SQLite database: {name}")
         except Exception as e:
             logger.error(f"Failed to connect to SQLite {name}: {e}")
@@ -231,11 +241,12 @@ class DatabaseManager:
 
     def get_tables(self, db_name: str) -> List[str]:
 
-        if db_name not in self.connections:
-            raise ValueError(f"Database {db_name} not connected")
+        with self._lock:
+            if db_name not in self.connections:
+                raise ValueError(f"Database {db_name} not connected")
 
-        db_info = self.connections[db_name]
-        conn = db_info['connection']
+            db_info = self.connections[db_name]
+            conn = db_info['connection']
 
         try:
             cursor = conn.cursor()
@@ -264,11 +275,12 @@ class DatabaseManager:
     def get_rows(self, db_name: str, table: str,
                  primary_key: str = 'id') -> List[Dict]:
 
-        if db_name not in self.connections:
-            raise ValueError(f"Database {db_name} not connected")
+        with self._lock:
+            if db_name not in self.connections:
+                raise ValueError(f"Database {db_name} not connected")
 
-        db_info = self.connections[db_name]
-        conn = db_info['connection']
+            db_info = self.connections[db_name]
+            conn = db_info['connection']
 
         try:
             cursor = conn.cursor()
@@ -295,11 +307,12 @@ class DatabaseManager:
     def update_row(self, db_name: str, table: str, primary_key: str,
                    row_id: Any, updates: Dict):
 
-        if db_name not in self.connections:
-            raise ValueError(f"Database {db_name} not connected")
+        with self._lock:
+            if db_name not in self.connections:
+                raise ValueError(f"Database {db_name} not connected")
 
-        db_info = self.connections[db_name]
-        conn = db_info['connection']
+            db_info = self.connections[db_name]
+            conn = db_info['connection']
 
         try:
             cursor = conn.cursor()
@@ -344,7 +357,11 @@ class DatabaseManager:
 
     def close_all(self):
 
-        for name, db_info in self.connections.items():
+        with self._lock:
+            connections = list(self.connections.items())
+            self.connections.clear()
+
+        for name, db_info in connections:
             try:
                 db_info['connection'].close()
                 logger.info(f"Closed connection to {name}")
@@ -781,89 +798,175 @@ class RestoreManager:
 class AutoMonitor:
 
 
-    def __init__(self, config_manager: ConfigManager, restore_manager: 'RestoreManager'):
+    def __init__(
+        self,
+        config_manager: ConfigManager,
+        restore_manager: 'RestoreManager',
+        db_manager: DatabaseManager,
+        connect_db: Callable[[Dict], None],
+    ):
 
         self.config_manager = config_manager
         self.restore_manager = restore_manager
+        self.db_manager = db_manager
+        self.connect_db = connect_db
+        self._active = False
+        self._busy = False
+        self._wake = threading.Event()
+        self._shutdown = threading.Event()
         self.running = False
-        self.thread = None
+        self.thread = threading.Thread(
+            target=self._loop,
+            name="AutoMonitor",
+            daemon=True,
+        )
+        self.thread.start()
         logger.info("AutoMonitor initialized")
+
+    def is_busy(self) -> bool:
+
+        return self._busy
+
+    def is_thread_alive(self) -> bool:
+
+        return self.thread.is_alive()
 
     def start(self):
 
-        if self.running:
-            logger.warning("Monitor already running")
-            return
-
+        self._active = True
         self.running = True
-        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
-        self.thread.start()
+        self._wake.set()
         logger.info("AutoMonitor started")
 
     def stop(self):
 
-        if not self.running:
-            return
-
+        self._active = False
         self.running = False
-        if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=2)
-        logger.info("AutoMonitor stopped")
+        self._wake.set()
+        logger.info("AutoMonitor stop requested")
 
-    def _monitor_loop(self):
+    def shutdown(self):
 
-        while self.running:
+        self.stop()
+        self._shutdown.set()
+        self._wake.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=30)
+
+    def _interruptible_sleep(self, seconds: int):
+
+        for _ in range(max(1, seconds)):
+            if self._shutdown.is_set() or not self._active:
+                return
+            self._wake.wait(timeout=1)
+            self._wake.clear()
+
+    def _ensure_db_connections(self, watched_tables: List[Dict]):
+
+        databases = {db['name']: db for db in self.config_manager.get_databases()}
+        needed = {entry['db_name'] for entry in watched_tables}
+
+        for db_name in needed:
+            if db_name in self.db_manager.connections:
+                continue
+            db_config = databases.get(db_name)
+            if not db_config:
+                logger.warning(f"Auto-monitor: database '{db_name}' not in configuration")
+                continue
+            try:
+                self.connect_db(db_config)
+                logger.info(f"Auto-monitor: connected to database '{db_name}'")
+            except Exception as e:
+                logger.error(f"Auto-monitor: failed to connect to '{db_name}': {e}")
+
+    def _loop(self):
+
+        while not self._shutdown.is_set():
+            if not self._active:
+                self._wake.wait(timeout=1)
+                self._wake.clear()
+                continue
+
             try:
                 config = self.config_manager.get_monitoring_config()
 
                 if not config['enabled']:
-                    time.sleep(1)
+                    self._interruptible_sleep(1)
                     continue
 
                 watched_tables = config['watched_tables']
                 interval = config['interval']
 
                 if not watched_tables:
-                    time.sleep(1)
+                    self._interruptible_sleep(1)
                     continue
 
-                logger.info(f"Running automatic verification on {len(watched_tables)} tables")
+                self._ensure_db_connections(watched_tables)
 
-                for watch_entry in watched_tables:
-                    if not self.running:
-                        break
+                if not self._active:
+                    continue
 
-                    try:
-                        db_name = watch_entry['db_name']
-                        table = watch_entry['table']
-                        primary_key = watch_entry.get('primary_key', 'id')
-                        block_size = watch_entry.get('block_size', 100)
+                self._busy = True
+                try:
+                    logger.info(
+                        f"Running automatic verification on {len(watched_tables)} tables"
+                    )
 
-                        logger.info(f"Auto-verifying {db_name}.{table}")
+                    for watch_entry in watched_tables:
+                        if not self._active:
+                            break
 
-                        stats = self.restore_manager.verify_and_restore(
-                            db_name, table, primary_key, block_size
-                        )
+                        try:
+                            db_name = watch_entry['db_name']
+                            table = watch_entry['table']
+                            primary_key = watch_entry.get('primary_key', 'id')
+                            block_size = watch_entry.get('block_size', 100)
 
-                        if stats['corrupted'] > 0:
-                            logger.warning(f"Auto-monitor detected {stats['corrupted']} corrupted rows in {db_name}.{table}")
-                            logger.info(f"  Restored: {stats['restored']}, Failed: {stats['failed']}")
-                        else:
-                            logger.info(f"Auto-monitor: {db_name}.{table} - All {stats['total']} rows verified OK")
+                            if db_name not in self.db_manager.connections:
+                                logger.warning(
+                                    f"Auto-monitor: skipping {db_name}.{table} (not connected)"
+                                )
+                                continue
 
-                    except Exception as e:
-                        logger.error(f"Error during auto-verification: {e}")
+                            logger.info(f"Auto-verifying {db_name}.{table}")
 
+                            stats = self.restore_manager.verify_and_restore(
+                                db_name, table, primary_key, block_size
+                            )
+
+                            if not self._active:
+                                break
+
+                            if stats['corrupted'] > 0:
+                                logger.warning(
+                                    f"Auto-monitor detected {stats['corrupted']} corrupted rows "
+                                    f"in {db_name}.{table}"
+                                )
+                                logger.info(
+                                    f"  Restored: {stats['restored']}, "
+                                    f"Failed: {stats['failed']}"
+                                )
+                            else:
+                                logger.info(
+                                    f"Auto-monitor: {db_name}.{table} - "
+                                    f"All {stats['total']} rows verified OK"
+                                )
+
+                        except Exception as e:
+                            logger.error(f"Error during auto-verification: {e}")
+                finally:
+                    self._busy = False
+
+                if not self._active:
+                    continue
 
                 logger.info(f"Auto-monitor: Next check in {interval} seconds")
-                for _ in range(interval):
-                    if not self.running:
-                        break
-                    time.sleep(1)
+                self._interruptible_sleep(interval)
 
             except Exception as e:
                 logger.error(f"Error in monitor loop: {e}")
-                time.sleep(10)
+                self._busy = False
+                self._interruptible_sleep(10)
 
 
 class IntegritySystemGUI:
@@ -887,13 +990,21 @@ class IntegritySystemGUI:
         )
 
 
-        self.auto_monitor = AutoMonitor(self.config_manager, self.restore_manager)
+        self.auto_monitor = AutoMonitor(
+            self.config_manager,
+            self.restore_manager,
+            self.db_manager,
+            self._connect_database,
+        )
 
+
+        self._monitor_status_poll_id = None
+
+        self.setup_gui()
 
         if self.config_manager.get_monitoring_config()['enabled']:
             self.auto_monitor.start()
-
-        self.setup_gui()
+        self.root.after(100, self.update_monitor_status)
         self.load_databases()
 
 
@@ -1696,16 +1807,59 @@ class IntegritySystemGUI:
     def toggle_monitoring(self):
 
         enabled = self.monitor_enabled_var.get()
+
+        if enabled:
+            try:
+                interval = int(self.monitor_interval_var.get())
+                if interval < 10:
+                    messagebox.showerror("Error", "Interval must be at least 10 seconds")
+                    self.monitor_enabled_var.set(False)
+                    return
+                self.config_manager.set_monitoring_interval(interval)
+            except ValueError:
+                messagebox.showerror("Error", "Invalid interval value")
+                self.monitor_enabled_var.set(False)
+                return
+
         self.config_manager.set_monitoring_enabled(enabled)
 
         if enabled:
-            self.auto_monitor.start()
             logger.info("Automatic monitoring enabled")
+            self.auto_monitor.start()
         else:
-            self.auto_monitor.stop()
             logger.info("Automatic monitoring disabled")
+            self.auto_monitor.stop()
 
         self.update_monitor_status()
+        self._schedule_monitor_status_poll()
+
+    def _cancel_monitor_status_poll(self):
+
+        poll_id = self._monitor_status_poll_id
+        if poll_id is not None:
+            try:
+                self.root.after_cancel(poll_id)
+            except tk.TclError:
+                pass
+            self._monitor_status_poll_id = None
+
+    def _schedule_monitor_status_poll(self):
+
+        self._cancel_monitor_status_poll()
+
+        if not self.monitor_enabled_var.get() and self.auto_monitor.is_busy():
+            self._monitor_status_poll_id = self.root.after(
+                200, self._poll_monitor_status
+            )
+
+    def _poll_monitor_status(self):
+
+        self._monitor_status_poll_id = None
+        self.update_monitor_status()
+        if not self.monitor_enabled_var.get() and self.auto_monitor.is_busy():
+            self._monitor_status_poll_id = self.root.after(
+                200, self._poll_monitor_status
+            )
 
     def update_interval(self):
 
@@ -1718,13 +1872,6 @@ class IntegritySystemGUI:
             self.config_manager.set_monitoring_interval(interval)
             logger.info(f"Monitoring interval updated to {interval} seconds")
             messagebox.showinfo("Success", f"Monitoring interval updated to {interval} seconds")
-
-
-            if self.monitor_enabled_var.get():
-                self.auto_monitor.stop()
-                time.sleep(0.5)
-                self.auto_monitor.start()
-                logger.info("Auto-monitor restarted with new interval")
 
         except ValueError:
             messagebox.showerror("Error", "Invalid interval value")
@@ -1802,7 +1949,13 @@ class IntegritySystemGUI:
 
     def update_monitor_status(self):
 
-        if self.auto_monitor.running:
+        enabled = self.monitor_enabled_var.get()
+        active = self.auto_monitor.running
+        busy = self.auto_monitor.is_busy()
+
+        if not enabled and busy:
+            self.monitor_status_var.set("○ Stopping...")
+        elif enabled and (active or busy):
             self.monitor_status_var.set("● Running")
         else:
             self.monitor_status_var.set("○ Stopped")
@@ -1836,11 +1989,10 @@ class IntegritySystemGUI:
     def on_closing(self):
 
         try:
-
-            if self.auto_monitor.running:
+            if self.auto_monitor.running or self.auto_monitor.is_busy():
                 logger.info("Stopping auto-monitor...")
-                self.auto_monitor.stop()
-
+                self._cancel_monitor_status_poll()
+                self.auto_monitor.shutdown()
 
             logger.info("Closing database connections...")
             self.db_manager.close_all()
@@ -1848,13 +2000,8 @@ class IntegritySystemGUI:
         except Exception as e:
             logger.error(f"Error during shutdown: {e}")
         finally:
-
             self.root.quit()
             self.root.destroy()
-        """Clear log display."""
-        self.log_text.config(state='normal')
-        self.log_text.delete('1.0', 'end')
-        self.log_text.config(state='disabled')
 
     def refresh_logs(self):
 

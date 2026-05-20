@@ -8,8 +8,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any, Callable
-import tkinter as tk
-from tkinter import ttk, messagebox, scrolledtext
 import threading
 
 from cryptography.fernet import Fernet
@@ -889,11 +887,6 @@ class AutoMonitor:
 
             try:
                 config = self.config_manager.get_monitoring_config()
-
-                if not config['enabled']:
-                    self._interruptible_sleep(1)
-                    continue
-
                 watched_tables = config['watched_tables']
                 interval = config['interval']
 
@@ -969,1047 +962,100 @@ class AutoMonitor:
                 self._interruptible_sleep(10)
 
 
-class IntegritySystemGUI:
-
-
-    def __init__(self, root):
-
-        self.root = root
-        self.root.title("reBase")
-        self.root.geometry("1000x700")
-
-
-        self.config_manager = ConfigManager()
-        self.db_manager = DatabaseManager()
-        self.checksum_manager = ChecksumManager()
-        self.storage_manager = FileStorageManager()
-        self.parity_manager = ParityManager(self.storage_manager)
-        self.restore_manager = RestoreManager(
-            self.db_manager, self.checksum_manager,
-            self.storage_manager, self.parity_manager
-        )
-
-
-        self.auto_monitor = AutoMonitor(
-            self.config_manager,
-            self.restore_manager,
-            self.db_manager,
-            self._connect_database,
-        )
-
-
-        self._monitor_status_poll_id = None
-
-        self.setup_gui()
-
-        if self.config_manager.get_monitoring_config()['enabled']:
-            self.auto_monitor.start()
-        self.root.after(100, self.update_monitor_status)
-        self.load_databases()
-
-
-        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
-
-    def setup_gui(self):
-
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill='both', expand=True, padx=5, pady=5)
-
-
-        self.db_frame = ttk.Frame(self.notebook)
-        self.notebook.add(self.db_frame, text="Database Management")
-        self.setup_database_tab()
-
-
-        self.verify_frame = ttk.Frame(self.notebook)
-        self.notebook.add(self.verify_frame, text="Verify & Restore")
-        self.setup_verification_tab()
-
-
-        self.log_frame = ttk.Frame(self.notebook)
-        self.notebook.add(self.log_frame, text="Logs")
-        self.setup_log_tab()
-
-
-        self.monitor_frame = ttk.Frame(self.notebook)
-        self.notebook.add(self.monitor_frame, text="Auto Monitor")
-        self.setup_monitor_tab()
-
-    def setup_database_tab(self):
-
-
-        left_panel = ttk.Frame(self.db_frame)
-        left_panel.pack(side='left', fill='both', expand=True, padx=5, pady=5)
-
-        ttk.Label(left_panel, text="Configured Databases",
-                 font=('Arial', 12, 'bold')).pack(pady=5)
-
-
-        list_frame = ttk.Frame(left_panel)
-        list_frame.pack(fill='both', expand=True)
-
-        scrollbar = ttk.Scrollbar(list_frame)
-        scrollbar.pack(side='right', fill='y')
-
-        self.db_listbox = tk.Listbox(list_frame, yscrollcommand=scrollbar.set)
-        self.db_listbox.pack(side='left', fill='both', expand=True)
-        scrollbar.config(command=self.db_listbox.yview)
-
-
-        btn_frame = ttk.Frame(left_panel)
-        btn_frame.pack(fill='x', pady=5)
-
-        ttk.Button(btn_frame, text="Add Database",
-                  command=self.show_add_database_dialog).pack(side='left', padx=2)
-        ttk.Button(btn_frame, text="Remove Selected",
-                  command=self.remove_selected_database).pack(side='left', padx=2)
-        ttk.Button(btn_frame, text="Test Connection",
-                  command=self.test_connection).pack(side='left', padx=2)
-
-
-        right_panel = ttk.Frame(self.db_frame)
-        right_panel.pack(side='right', fill='both', expand=True, padx=5, pady=5)
-
-        ttk.Label(right_panel, text="Database Information",
-                 font=('Arial', 12, 'bold')).pack(pady=5)
-
-        self.db_info_text = scrolledtext.ScrolledText(
-            right_panel, height=20, width=50, state='disabled'
-        )
-        self.db_info_text.pack(fill='both', expand=True)
-
-    def setup_verification_tab(self):
-
-        top_panel = ttk.Frame(self.verify_frame)
-        top_panel.pack(fill='x', padx=5, pady=5)
-
-        ttk.Label(top_panel, text="Select Database:").grid(row=0, column=0, sticky='w', pady=5)
-        self.verify_db_combo = ttk.Combobox(top_panel, state='readonly', width=30)
-        self.verify_db_combo.grid(row=0, column=1, padx=5)
-        self.verify_db_combo.bind('<<ComboboxSelected>>', self.on_verify_db_selected)
-
-        ttk.Label(top_panel, text="Select Tables:").grid(row=1, column=0, sticky='w', pady=5)
-
-
-        table_frame = ttk.Frame(self.verify_frame)
-        table_frame.pack(fill='both', expand=True, padx=5, pady=5)
-
-
-        left_table_frame = ttk.LabelFrame(table_frame, text="Available Tables")
-        left_table_frame.pack(side='left', fill='both', expand=True, padx=5)
-
-        table_scroll = ttk.Scrollbar(left_table_frame)
-        table_scroll.pack(side='right', fill='y')
-
-        self.tables_listbox = tk.Listbox(
-            left_table_frame,
-            selectmode='multiple',
-            yscrollcommand=table_scroll.set
-        )
-        self.tables_listbox.pack(side='left', fill='both', expand=True)
-        table_scroll.config(command=self.tables_listbox.yview)
-
-
-        middle_frame = ttk.Frame(table_frame)
-        middle_frame.pack(side='left', padx=10)
-
-        ttk.Button(middle_frame, text="Select All →",
-                  command=self.select_all_tables).pack(pady=5)
-        ttk.Button(middle_frame, text="Add Selected →",
-                  command=self.add_selected_tables).pack(pady=5)
-        ttk.Button(middle_frame, text="← Remove",
-                  command=self.remove_selected_tables).pack(pady=5)
-        ttk.Button(middle_frame, text="← Clear All",
-                  command=self.clear_selected_tables).pack(pady=5)
-
-
-        right_table_frame = ttk.LabelFrame(table_frame, text="Tables to Verify")
-        right_table_frame.pack(side='left', fill='both', expand=True, padx=5)
-
-        selected_scroll = ttk.Scrollbar(right_table_frame)
-        selected_scroll.pack(side='right', fill='y')
-
-        self.selected_tables_listbox = tk.Listbox(
-            right_table_frame,
-            selectmode='multiple',
-            yscrollcommand=selected_scroll.set
-        )
-        self.selected_tables_listbox.pack(side='left', fill='both', expand=True)
-        selected_scroll.config(command=self.selected_tables_listbox.yview)
-
-
-        bottom_panel = ttk.Frame(self.verify_frame)
-        bottom_panel.pack(fill='x', padx=5, pady=5)
-
-        ttk.Label(bottom_panel, text="Block Size:").grid(row=0, column=0, sticky='w', pady=5)
-        self.block_size_var = tk.StringVar(value="100")
-        ttk.Entry(bottom_panel, textvariable=self.block_size_var, width=10).grid(row=0, column=1, padx=5)
-
-        ttk.Label(bottom_panel, text="Primary Key:").grid(row=0, column=2, sticky='w', pady=5, padx=(20,0))
-        self.primary_key_var = tk.StringVar(value="id")
-        ttk.Entry(bottom_panel, textvariable=self.primary_key_var, width=15).grid(row=0, column=3, padx=5)
-
-        ttk.Button(bottom_panel, text="Start Verification",
-                  command=self.start_verification,
-                  style='Accent.TButton').grid(row=0, column=4, padx=20)
-
-
-        progress_panel = ttk.LabelFrame(self.verify_frame, text="Progress")
-        progress_panel.pack(fill='x', padx=5, pady=5)
-
-        self.progress_var = tk.DoubleVar()
-        self.progress_bar = ttk.Progressbar(
-            progress_panel,
-            variable=self.progress_var,
-            maximum=100
-        )
-        self.progress_bar.pack(fill='x', padx=10, pady=5)
-
-        self.progress_label = ttk.Label(progress_panel, text="Ready")
-        self.progress_label.pack(pady=5)
-
-
-        results_panel = ttk.LabelFrame(self.verify_frame, text="Results")
-        results_panel.pack(fill='both', expand=True, padx=5, pady=5)
-
-        self.results_text = scrolledtext.ScrolledText(
-            results_panel,
-            height=10,
-            state='disabled'
-        )
-        self.results_text.pack(fill='both', expand=True, padx=5, pady=5)
-
-    def setup_log_tab(self):
-
-        log_panel = ttk.Frame(self.log_frame)
-        log_panel.pack(fill='both', expand=True, padx=5, pady=5)
-
-        ttk.Label(log_panel, text="System Logs",
-                 font=('Arial', 12, 'bold')).pack(pady=5)
-
-        self.log_text = scrolledtext.ScrolledText(log_panel, height=30, state='disabled')
-        self.log_text.pack(fill='both', expand=True)
-
-
-        self.setup_log_handler()
-
-
-        btn_frame = ttk.Frame(log_panel)
-        btn_frame.pack(fill='x', pady=5)
-
-        ttk.Button(btn_frame, text="Clear Logs",
-                  command=self.clear_logs).pack(side='left', padx=5)
-        ttk.Button(btn_frame, text="Refresh",
-                  command=self.refresh_logs).pack(side='left', padx=5)
-
-    def setup_log_handler(self):
-
-        class GUILogHandler(logging.Handler):
-            def __init__(self, text_widget, root):
-                super().__init__()
-                self.text_widget = text_widget
-                self.root = root
-
-            def emit(self, record):
-                msg = self.format(record)
-                def append():
-                    try:
-                        if self.text_widget.winfo_exists():
-                            self.text_widget.config(state='normal')
-                            self.text_widget.insert('end', msg + '\n')
-                            self.text_widget.see('end')
-                            self.text_widget.config(state='disabled')
-                    except:
-                        pass
-
-                try:
-                    self.root.after(0, append)
-                except:
-                    pass
-
-        gui_handler = GUILogHandler(self.log_text, self.root)
-        gui_handler.setFormatter(logging.Formatter(
-            '%(asctime)s - %(levelname)s - %(message)s'
-        ))
-        logger.addHandler(gui_handler)
-
-    def load_databases(self):
-
-        self.db_listbox.delete(0, 'end')
-        databases = self.config_manager.get_databases()
-
-        for db in databases:
-            display_name = f"{db['name']} ({db['type']})"
-            self.db_listbox.insert('end', display_name)
-
-
-        db_names = [db['name'] for db in databases]
-        self.verify_db_combo['values'] = db_names
-
-
-        self.monitor_db_combo['values'] = db_names
-
-    def show_add_database_dialog(self):
-
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Add Database")
-        dialog.geometry("400x450")
-        dialog.transient(self.root)
-        dialog.grab_set()
-
-
-        ttk.Label(dialog, text="Database Type:",
-                 font=('Arial', 10, 'bold')).grid(row=0, column=0, sticky='w', padx=10, pady=10)
-
-        db_type_var = tk.StringVar(value="PostgreSQL")
-        type_frame = ttk.Frame(dialog)
-        type_frame.grid(row=0, column=1, sticky='w', padx=10, pady=10)
-
-        ttk.Radiobutton(type_frame, text="PostgreSQL",
-                       variable=db_type_var, value="PostgreSQL").pack(anchor='w')
-        ttk.Radiobutton(type_frame, text="MySQL",
-                       variable=db_type_var, value="MySQL").pack(anchor='w')
-        ttk.Radiobutton(type_frame, text="SQLite",
-                       variable=db_type_var, value="SQLite").pack(anchor='w')
-
-
-        ttk.Label(dialog, text="Connection Name:").grid(row=1, column=0, sticky='w', padx=10, pady=5)
-        name_var = tk.StringVar()
-        ttk.Entry(dialog, textvariable=name_var, width=30).grid(row=1, column=1, padx=10, pady=5)
-
-
-        fields_frame = ttk.Frame(dialog)
-        fields_frame.grid(row=2, column=0, columnspan=2, sticky='nsew', padx=10, pady=5)
-
-
-        host_var = tk.StringVar(value="localhost")
-        port_var = tk.StringVar()
-        database_var = tk.StringVar()
-        user_var = tk.StringVar()
-        password_var = tk.StringVar()
-        path_var = tk.StringVar()
-
-        def update_fields(*args):
-
-            for widget in fields_frame.winfo_children():
-                widget.destroy()
-
-            db_type = db_type_var.get()
-
-            if db_type == "SQLite":
-                ttk.Label(fields_frame, text="Database Path:").grid(row=0, column=0, sticky='w', pady=5)
-                ttk.Entry(fields_frame, textvariable=path_var, width=30).grid(row=0, column=1, pady=5)
-                ttk.Button(fields_frame, text="Browse...",
-                          command=lambda: self.browse_file(path_var)).grid(row=0, column=2, padx=5)
-            else:
-
-                row = 0
-
-                ttk.Label(fields_frame, text="Host:").grid(row=row, column=0, sticky='w', pady=5)
-                ttk.Entry(fields_frame, textvariable=host_var, width=30).grid(row=row, column=1, pady=5)
-                row += 1
-
-                ttk.Label(fields_frame, text="Port:").grid(row=row, column=0, sticky='w', pady=5)
-                port_entry = ttk.Entry(fields_frame, textvariable=port_var, width=30)
-                port_entry.grid(row=row, column=1, pady=5)
-
-
-                if db_type == "PostgreSQL":
-                    port_var.set("5432")
-                else:
-                    port_var.set("3306")
-                row += 1
-
-                ttk.Label(fields_frame, text="Database:").grid(row=row, column=0, sticky='w', pady=5)
-                ttk.Entry(fields_frame, textvariable=database_var, width=30).grid(row=row, column=1, pady=5)
-                row += 1
-
-                ttk.Label(fields_frame, text="Username:").grid(row=row, column=0, sticky='w', pady=5)
-                ttk.Entry(fields_frame, textvariable=user_var, width=30).grid(row=row, column=1, pady=5)
-                row += 1
-
-                ttk.Label(fields_frame, text="Password:").grid(row=row, column=0, sticky='w', pady=5)
-                ttk.Entry(fields_frame, textvariable=password_var, width=30, show='*').grid(row=row, column=1, pady=5)
-
-        db_type_var.trace('w', update_fields)
-        update_fields()
-
-
-        btn_frame = ttk.Frame(dialog)
-        btn_frame.grid(row=3, column=0, columnspan=2, pady=20)
-
-        def save_database():
-
-            db_type = db_type_var.get()
-            name = name_var.get().strip()
-
-            if not name:
-                messagebox.showerror("Error", "Please enter a connection name")
-                return
-
-            try:
-                db_config = {
-                    'name': name,
-                    'type': db_type.lower()
-                }
-
-                if db_type == "SQLite":
-                    if not path_var.get():
-                        messagebox.showerror("Error", "Please enter database path")
-                        return
-                    db_config['path'] = path_var.get()
-                else:
-                    if not all([host_var.get(), port_var.get(),
-                               database_var.get(), user_var.get()]):
-                        messagebox.showerror("Error", "Please fill all required fields")
-                        return
-
-                    db_config.update({
-                        'host': host_var.get(),
-                        'port': int(port_var.get()),
-                        'database': database_var.get(),
-                        'user': user_var.get(),
-                        'password': password_var.get()
-                    })
-
-
-                self.config_manager.add_database(db_config)
-                self.load_databases()
-
-                messagebox.showinfo("Success", f"Database '{name}' added successfully!")
-                dialog.destroy()
-
-            except Exception as e:
-                messagebox.showerror("Error", f"Failed to add database: {str(e)}")
-
-        ttk.Button(btn_frame, text="Save", command=save_database).pack(side='left', padx=5)
-        ttk.Button(btn_frame, text="Cancel", command=dialog.destroy).pack(side='left', padx=5)
-
-    def browse_file(self, var):
-
-        from tkinter import filedialog
-        filename = filedialog.askopenfilename(
-            title="Select SQLite Database",
-            filetypes=[("SQLite Database", "*.db *.sqlite *.sqlite3"), ("All Files", "*.*")]
-        )
-        if filename:
-            var.set(filename)
-
-    def remove_selected_database(self):
-
-        selection = self.db_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("Warning", "Please select a database to remove")
-            return
-
-        idx = selection[0]
-        databases = self.config_manager.get_databases()
-
-        if idx < len(databases):
-            db_name = databases[idx]['name']
-
-            if messagebox.askyesno("Confirm", f"Remove database '{db_name}'?"):
-                self.config_manager.remove_database(db_name)
-                self.load_databases()
-                messagebox.showinfo("Success", f"Database '{db_name}' removed")
-
-    def test_connection(self):
-
-        selection = self.db_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("Warning", "Please select a database to test")
-            return
-
-        idx = selection[0]
-        databases = self.config_manager.get_databases()
-
-        if idx < len(databases):
-            db_config = databases[idx]
-
-            try:
-
-                if db_config['type'] == 'postgresql':
-                    self.db_manager.add_postgres_connection(
-                        db_config['name'],
-                        db_config['host'],
-                        db_config['port'],
-                        db_config['database'],
-                        db_config['user'],
-                        db_config['password']
-                    )
-                elif db_config['type'] == 'mysql':
-                    self.db_manager.add_mysql_connection(
-                        db_config['name'],
-                        db_config['host'],
-                        db_config['port'],
-                        db_config['database'],
-                        db_config['user'],
-                        db_config['password']
-                    )
-                else:
-                    self.db_manager.add_sqlite_connection(
-                        db_config['name'],
-                        db_config['path']
-                    )
-
-
-                tables = self.db_manager.get_tables(db_config['name'])
-
-
-                self.db_info_text.config(state='normal')
-                self.db_info_text.delete('1.0', 'end')
-                self.db_info_text.insert('end', f"Database: {db_config['name']}\n")
-                self.db_info_text.insert('end', f"Type: {db_config['type']}\n")
-                self.db_info_text.insert('end', f"Status: Connected\n")
-                self.db_info_text.insert('end', f"\nTables ({len(tables)}):\n")
-                for table in tables:
-                    self.db_info_text.insert('end', f"  - {table}\n")
-                self.db_info_text.config(state='disabled')
-
-                messagebox.showinfo("Success",
-                    f"Connected successfully!\nFound {len(tables)} tables.")
-
-            except Exception as e:
-                messagebox.showerror("Connection Failed", str(e))
-
-    def on_verify_db_selected(self, event):
-
-        db_name = self.verify_db_combo.get()
-        if not db_name:
-            return
-
-        try:
-
-            databases = self.config_manager.get_databases()
-            db_config = next((db for db in databases if db['name'] == db_name), None)
-
-            if not db_config:
-                return
-
-
-            if db_name not in self.db_manager.connections:
-                if db_config['type'] == 'postgresql':
-                    self.db_manager.add_postgres_connection(
-                        db_config['name'],
-                        db_config['host'],
-                        db_config['port'],
-                        db_config['database'],
-                        db_config['user'],
-                        db_config['password']
-                    )
-                elif db_config['type'] == 'mysql':
-                    self.db_manager.add_mysql_connection(
-                        db_config['name'],
-                        db_config['host'],
-                        db_config['port'],
-                        db_config['database'],
-                        db_config['user'],
-                        db_config['password']
-                    )
-                else:
-                    self.db_manager.add_sqlite_connection(
-                        db_config['name'],
-                        db_config['path']
-                    )
-
-
-            tables = self.db_manager.get_tables(db_name)
-
-            self.tables_listbox.delete(0, 'end')
-            for table in sorted(tables):
-                self.tables_listbox.insert('end', table)
-
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to load tables: {str(e)}")
-
-    def select_all_tables(self):
-
-        self.tables_listbox.selection_set(0, 'end')
-        self.add_selected_tables()
-
-    def add_selected_tables(self):
-
-        selection = self.tables_listbox.curselection()
-        if not selection:
-            return
-
-        for idx in selection:
-            table = self.tables_listbox.get(idx)
-
-            items = self.selected_tables_listbox.get(0, 'end')
-            if table not in items:
-                self.selected_tables_listbox.insert('end', table)
-
-    def remove_selected_tables(self):
-
-        selection = self.selected_tables_listbox.curselection()
-        if not selection:
-            return
-
-        for idx in reversed(selection):
-            self.selected_tables_listbox.delete(idx)
-
-    def clear_selected_tables(self):
-
-        self.selected_tables_listbox.delete(0, 'end')
-
-    def start_verification(self):
-
-        db_name = self.verify_db_combo.get()
-        tables = list(self.selected_tables_listbox.get(0, 'end'))
-
-        if not db_name:
-            messagebox.showwarning("Warning", "Please select a database")
-            return
-
-        if not tables:
-            messagebox.showwarning("Warning", "Please select at least one table")
-            return
-
-        try:
-            block_size = int(self.block_size_var.get())
-            primary_key = self.primary_key_var.get().strip()
-
-            if block_size <= 0:
-                raise ValueError("Block size must be positive")
-            if not primary_key:
-                raise ValueError("Primary key cannot be empty")
-
-        except ValueError as e:
-            messagebox.showerror("Error", f"Invalid input: {str(e)}")
-            return
-
-
-        self.results_text.config(state='normal')
-        self.results_text.delete('1.0', 'end')
-        self.results_text.config(state='disabled')
-
-
-        thread = threading.Thread(
-            target=self.run_verification,
-            args=(db_name, tables, primary_key, block_size)
-        )
-        thread.daemon = True
-        thread.start()
-
-    def run_verification(self, db_name, tables, primary_key, block_size):
-
-        try:
-
-            metadata = self.storage_manager.load_block_metadata(db_name, tables[0] if tables else "")
-            is_initial = len(metadata) == 0
-
-            total_stats = {
-                'total': 0,
-                'verified': 0,
-                'corrupted': 0,
-                'restored': 0,
-                'failed': 0,
-                'initialized': 0
-            }
-
-            for i, table in enumerate(tables):
-
-                progress = (i / len(tables)) * 100
-                self.update_progress(progress, f"Processing table: {table}")
-
-
-                stats = self.restore_manager.verify_and_restore(
-                    db_name,
-                    table,
-                    primary_key,
-                    block_size,
-                    progress_callback=lambda p, msg: self.update_progress(
-                        progress + (p / len(tables)), msg
-                    ),
-                    is_initial_setup=is_initial
-                )
-
-
-                for key in total_stats:
-                    if key in stats:
-                        total_stats[key] += stats[key]
-
-
-                self.append_result(f"\n{'='*60}\n")
-                self.append_result(f"Table: {table}\n")
-                self.append_result(f"  Total rows:      {stats['total']}\n")
-
-                if stats.get('initialized', 0) > 0:
-                    self.append_result(f"  Initialized:     {stats['initialized']}\n")
-
-                self.append_result(f"  Verified:        {stats['verified']}\n")
-
-                if stats['corrupted'] > 0:
-                    self.append_result(f"  Corrupted:       {stats['corrupted']}\n")
-                    self.append_result(f"  Restored:        {stats['restored']}\n")
-                    if stats['failed'] > 0:
-                        self.append_result(f"  Failed:          {stats['failed']}\n")
-
-
-            self.append_result(f"\n{'='*60}\n")
-            self.append_result(f"TOTAL RESULTS\n")
-            self.append_result(f"{'='*60}\n")
-            self.append_result(f"Total rows:      {total_stats['total']}\n")
-
-            if total_stats['initialized'] > 0:
-                self.append_result(f"Initialized:     {total_stats['initialized']}\n")
-
-            self.append_result(f"Verified:        {total_stats['verified']}\n")
-
-            if total_stats['corrupted'] > 0:
-                self.append_result(f"Corrupted:       {total_stats['corrupted']}\n")
-                self.append_result(f"Restored:        {total_stats['restored']}\n")
-                if total_stats['failed'] > 0:
-                    self.append_result(f"Failed:          {total_stats['failed']}\n")
-
-            self.update_progress(100, "Verification complete!")
-
-            if is_initial:
-                messagebox.showinfo("Initial Setup Complete",
-                    f"Initialized checksums for {total_stats['initialized']} rows!\n\n"
-                    f"All {total_stats['total']} rows are now protected.\n"
-                    f"Parity blocks have been created for recovery.")
-            elif total_stats['corrupted'] > 0:
-                messagebox.showinfo("Verification Complete",
-                    f"Found and restored {total_stats['restored']} corrupted rows!\n\n"
-                    f"Total: {total_stats['total']} rows\n"
-                    f"Verified: {total_stats['verified']}\n"
-                    f"Corrupted: {total_stats['corrupted']}\n"
-                    f"Restored: {total_stats['restored']}")
-            else:
-                messagebox.showinfo("Verification Complete",
-                    f"All {total_stats['total']} rows verified successfully!\n\n"
-                    f"No corruption detected.")
-
-        except Exception as e:
-            self.update_progress(0, "Error occurred")
-            messagebox.showerror("Error", f"Verification failed: {str(e)}")
-
-    def update_progress(self, value, message):
-
-        def update():
-            self.progress_var.set(value)
-            self.progress_label.config(text=message)
-        self.root.after(0, update)
-
-    def append_result(self, text):
-
-        def append():
-            self.results_text.config(state='normal')
-            self.results_text.insert('end', text)
-            self.results_text.see('end')
-            self.results_text.config(state='disabled')
-        self.root.after(0, append)
-
-    def clear_logs(self):
-
-        self.log_text.config(state='normal')
-        self.log_text.delete('1.0', 'end')
-        self.log_text.config(state='disabled')
-
-    def refresh_logs(self):
-
-
-        pass
-
-    def setup_monitor_tab(self):
-
-        status_panel = ttk.LabelFrame(self.monitor_frame, text="Monitoring Status")
-        status_panel.pack(fill='x', padx=10, pady=10)
-
-        self.monitor_status_var = tk.StringVar(value="Stopped")
-        status_label = ttk.Label(status_panel, textvariable=self.monitor_status_var,
-                                font=('Arial', 14, 'bold'))
-        status_label.pack(pady=10)
-
-
-        control_panel = ttk.LabelFrame(self.monitor_frame, text="Control")
-        control_panel.pack(fill='x', padx=10, pady=10)
-
-        self.monitor_enabled_var = tk.BooleanVar(
-            value=self.config_manager.get_monitoring_config()['enabled']
-        )
-        ttk.Checkbutton(control_panel, text="Enable Automatic Monitoring",
-                       variable=self.monitor_enabled_var,
-                       command=self.toggle_monitoring).pack(pady=5)
-
-        interval_frame = ttk.Frame(control_panel)
-        interval_frame.pack(pady=5)
-
-        ttk.Label(interval_frame, text="Check Interval (seconds):").pack(side='left', padx=5)
-        self.monitor_interval_var = tk.StringVar(
-            value=str(self.config_manager.get_monitoring_config()['interval'])
-        )
-        ttk.Entry(interval_frame, textvariable=self.monitor_interval_var, width=10).pack(side='left')
-        ttk.Button(interval_frame, text="Update Interval",
-                  command=self.update_interval).pack(side='left', padx=10)
-
-
-        watched_panel = ttk.LabelFrame(self.monitor_frame, text="Monitored Tables")
-        watched_panel.pack(fill='both', expand=True, padx=10, pady=10)
-
-
-        left_frame = ttk.Frame(watched_panel)
-        left_frame.pack(side='left', fill='both', expand=True, padx=5)
-
-        ttk.Label(left_frame, text="Available Tables:").pack(pady=5)
-
-        select_db_frame = ttk.Frame(left_frame)
-        select_db_frame.pack(fill='x', pady=5)
-
-        ttk.Label(select_db_frame, text="Database:").pack(side='left')
-        self.monitor_db_combo = ttk.Combobox(select_db_frame, state='readonly', width=20)
-        self.monitor_db_combo.pack(side='left', padx=5)
-        self.monitor_db_combo.bind('<<ComboboxSelected>>', self.on_monitor_db_selected)
-
-        list_scroll = ttk.Scrollbar(left_frame)
-        list_scroll.pack(side='right', fill='y')
-
-        self.monitor_available_listbox = tk.Listbox(
-            left_frame,
-            selectmode='multiple',
-            yscrollcommand=list_scroll.set
-        )
-        self.monitor_available_listbox.pack(side='left', fill='both', expand=True)
-        list_scroll.config(command=self.monitor_available_listbox.yview)
-
-
-        middle_frame = ttk.Frame(watched_panel)
-        middle_frame.pack(side='left', padx=10)
-
-        ttk.Button(middle_frame, text="Add →",
-                  command=self.add_to_monitoring).pack(pady=5)
-        ttk.Button(middle_frame, text="← Remove",
-                  command=self.remove_from_monitoring).pack(pady=5)
-
-
-        right_frame = ttk.Frame(watched_panel)
-        right_frame.pack(side='left', fill='both', expand=True, padx=5)
-
-        ttk.Label(right_frame, text="Monitored Tables:").pack(pady=5)
-
-        monitored_scroll = ttk.Scrollbar(right_frame)
-        monitored_scroll.pack(side='right', fill='y')
-
-        self.monitored_listbox = tk.Listbox(
-            right_frame,
-            selectmode='multiple',
-            yscrollcommand=monitored_scroll.set
-        )
-        self.monitored_listbox.pack(side='left', fill='both', expand=True)
-        monitored_scroll.config(command=self.monitored_listbox.yview)
-
-
-        self.update_monitor_status()
-        self.refresh_monitored_tables()
-
-    def toggle_monitoring(self):
-
-        enabled = self.monitor_enabled_var.get()
-
-        if enabled:
-            try:
-                interval = int(self.monitor_interval_var.get())
-                if interval < 10:
-                    messagebox.showerror("Error", "Interval must be at least 10 seconds")
-                    self.monitor_enabled_var.set(False)
-                    return
-                self.config_manager.set_monitoring_interval(interval)
-            except ValueError:
-                messagebox.showerror("Error", "Invalid interval value")
-                self.monitor_enabled_var.set(False)
-                return
-
-        self.config_manager.set_monitoring_enabled(enabled)
-
-        if enabled:
-            logger.info("Automatic monitoring enabled")
-            self.auto_monitor.start()
-        else:
-            logger.info("Automatic monitoring disabled")
-            self.auto_monitor.stop()
-
-        self.update_monitor_status()
-        self._schedule_monitor_status_poll()
-
-    def _cancel_monitor_status_poll(self):
-
-        poll_id = self._monitor_status_poll_id
-        if poll_id is not None:
-            try:
-                self.root.after_cancel(poll_id)
-            except tk.TclError:
-                pass
-            self._monitor_status_poll_id = None
-
-    def _schedule_monitor_status_poll(self):
-
-        self._cancel_monitor_status_poll()
-
-        if not self.monitor_enabled_var.get() and self.auto_monitor.is_busy():
-            self._monitor_status_poll_id = self.root.after(
-                200, self._poll_monitor_status
-            )
-
-    def _poll_monitor_status(self):
-
-        self._monitor_status_poll_id = None
-        self.update_monitor_status()
-        if not self.monitor_enabled_var.get() and self.auto_monitor.is_busy():
-            self._monitor_status_poll_id = self.root.after(
-                200, self._poll_monitor_status
-            )
-
-    def update_interval(self):
-
-        try:
-            interval = int(self.monitor_interval_var.get())
-            if interval < 10:
-                messagebox.showerror("Error", "Interval must be at least 10 seconds")
-                return
-
-            self.config_manager.set_monitoring_interval(interval)
-            logger.info(f"Monitoring interval updated to {interval} seconds")
-            messagebox.showinfo("Success", f"Monitoring interval updated to {interval} seconds")
-
-        except ValueError:
-            messagebox.showerror("Error", "Invalid interval value")
-
-    def on_monitor_db_selected(self, event):
-
-        db_name = self.monitor_db_combo.get()
-        if not db_name:
-            return
-
-        try:
-
-            databases = self.config_manager.get_databases()
-            db_config = next((db for db in databases if db['name'] == db_name), None)
-
-            if not db_config:
-                return
-
-            if db_name not in self.db_manager.connections:
-                self._connect_database(db_config)
-
-
-            tables = self.db_manager.get_tables(db_name)
-
-            self.monitor_available_listbox.delete(0, 'end')
-            for table in sorted(tables):
-                self.monitor_available_listbox.insert('end', table)
-
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to load tables: {str(e)}")
-
-    def add_to_monitoring(self):
-
-        db_name = self.monitor_db_combo.get()
-        if not db_name:
-            messagebox.showwarning("Warning", "Please select a database")
-            return
-
-        selection = self.monitor_available_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("Warning", "Please select tables to monitor")
-            return
-
-        for idx in selection:
-            table = self.monitor_available_listbox.get(idx)
-            self.config_manager.add_watched_table(db_name, table)
-
-        self.refresh_monitored_tables()
-        messagebox.showinfo("Success", f"Added {len(selection)} table(s) to monitoring")
-
-    def remove_from_monitoring(self):
-
-        selection = self.monitored_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("Warning", "Please select tables to remove")
-            return
-
-        for idx in reversed(selection):
-            item = self.monitored_listbox.get(idx)
-
-            if '.' in item:
-                db_name, table = item.split('.', 1)
-                self.config_manager.remove_watched_table(db_name, table)
-
-        self.refresh_monitored_tables()
-
-    def refresh_monitored_tables(self):
-
-        self.monitored_listbox.delete(0, 'end')
-
-        watched = self.config_manager.get_monitoring_config()['watched_tables']
-        for entry in watched:
-            display = f"{entry['db_name']}.{entry['table']}"
-            self.monitored_listbox.insert('end', display)
-
-    def update_monitor_status(self):
-
-        enabled = self.monitor_enabled_var.get()
-        active = self.auto_monitor.running
-        busy = self.auto_monitor.is_busy()
-
-        if not enabled and busy:
-            self.monitor_status_var.set("○ Stopping...")
-        elif enabled and (active or busy):
-            self.monitor_status_var.set("● Running")
-        else:
-            self.monitor_status_var.set("○ Stopped")
-
-    def _connect_database(self, db_config):
-
+def create_services():
+    """Initialize shared backend services for the application."""
+
+    config_manager = ConfigManager()
+    db_manager = DatabaseManager()
+    checksum_manager = ChecksumManager()
+    storage_manager = FileStorageManager()
+    parity_manager = ParityManager(storage_manager)
+    restore_manager = RestoreManager(
+        db_manager, checksum_manager, storage_manager, parity_manager
+    )
+
+    def connect_database(db_config: Dict):
         if db_config['type'] == 'postgresql':
-            self.db_manager.add_postgres_connection(
+            db_manager.add_postgres_connection(
                 db_config['name'],
                 db_config['host'],
                 db_config['port'],
                 db_config['database'],
                 db_config['user'],
-                db_config['password']
+                db_config['password'],
             )
         elif db_config['type'] == 'mysql':
-            self.db_manager.add_mysql_connection(
+            db_manager.add_mysql_connection(
                 db_config['name'],
                 db_config['host'],
                 db_config['port'],
                 db_config['database'],
                 db_config['user'],
-                db_config['password']
+                db_config['password'],
             )
         else:
-            self.db_manager.add_sqlite_connection(
-                db_config['name'],
-                db_config['path']
-            )
+            db_manager.add_sqlite_connection(db_config['name'], db_config['path'])
 
-    def on_closing(self):
+    auto_monitor = AutoMonitor(
+        config_manager, restore_manager, db_manager, connect_database
+    )
 
-        try:
-            if self.auto_monitor.running or self.auto_monitor.is_busy():
-                logger.info("Stopping auto-monitor...")
-                self._cancel_monitor_status_poll()
-                self.auto_monitor.shutdown()
-
-            logger.info("Closing database connections...")
-            self.db_manager.close_all()
-
-        except Exception as e:
-            logger.error(f"Error during shutdown: {e}")
-        finally:
-            self.root.quit()
-            self.root.destroy()
-
-    def refresh_logs(self):
-
-        pass
-
-
+    return {
+        'config_manager': config_manager,
+        'db_manager': db_manager,
+        'checksum_manager': checksum_manager,
+        'storage_manager': storage_manager,
+        'parity_manager': parity_manager,
+        'restore_manager': restore_manager,
+        'auto_monitor': auto_monitor,
+        'connect_database': connect_database,
+    }
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = IntegritySystemGUI(root)
-    root.mainloop()
+    import argparse
+    import multiprocessing
+    import sys
+    from pathlib import Path
+
+    multiprocessing.freeze_support()
+
+    parser = argparse.ArgumentParser(description="reBase - database integrity and recovery")
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Run in the terminal (no graphical window)",
+    )
+    args = parser.parse_args()
+
+    if args.cli:
+        from ui.cli import run_cli
+
+        run_cli()
+    else:
+        def _gui_crash_log_dir() -> Path:
+            if getattr(sys, "frozen", False):
+                return Path(sys.executable).resolve().parent
+            return Path.cwd()
+
+        try:
+            from ui.app import run_app
+
+            run_app()
+        except Exception:
+            import traceback
+
+            tb = traceback.format_exc()
+            log_path = _gui_crash_log_dir() / "rebase_gui_crash.log"
+            try:
+                log_path.write_text(tb, encoding="utf-8")
+            except OSError:
+                pass
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+
+                    msg = tb if len(tb) < 900 else tb[:900] + "\n… (full text in rebase_gui_crash.log)"
+                    ctypes.windll.user32.MessageBoxW(0, msg, "reBase — startup error", 0x10)
+                except Exception:
+                    pass
+            raise
